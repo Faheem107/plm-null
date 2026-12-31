@@ -1,0 +1,17 @@
+taxon_id,organism,short,domain,ogt_c,label
+2336,Thermotoga maritima,TMARI,Bacteria,80,1
+274,Thermus thermophilus,TTHER,Bacteria,68,1
+63363,Aquifex aeolicus,AAEOL,Bacteria,85,1
+2261,Pyrococcus furiosus,PFURI,Archaea,100,1
+53953,Pyrococcus horikoshii,PHORI,Archaea,98,1
+2234,Archaeoglobus fulgidus,AFULG,Archaea,83,1
+2190,Methanocaldococcus jannaschii,MJANN,Archaea,85,1
+2287,Saccharolobus solfataricus,SSOLF,Archaea,80,1
+562,Escherichia coli,ECOLI,Bacteria,37,0
+1423,Bacillus subtilis,BSUBT,Bacteria,37,0
+287,Pseudomonas aeruginosa,PAERU,Bacteria,37,0
+1358,Lactococcus lactis,LLACT,Bacteria,30,0
+1148,Synechocystis sp. PCC 6803,SYN68,Bacteria,30,0
+2209,Methanosarcina mazei,MMAZE,Archaea,37,0
+39152,Methanococcus maripaludis,MMARI,Archaea,38,0
+2214,Methanosarcina acetivorans,MACET,Archaea,37,0
