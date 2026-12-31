@@ -1,0 +1,7 @@
+UniProtKB reviewed (Swiss-Prot)
+retrieved: 2026-12-31
+organisms: 16
+sequences: 6400
+per-organism cap: 400
+length filter: 60-1000
+licence: CC BY 4.0
