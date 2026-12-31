@@ -14,10 +14,16 @@ homology
     5-fold on k-mer containment clusters, so a sequence and its close
     relatives stay on the same side. What a careful paper reports.
 organism
-    Leave one organism out, 16 folds. The label in this dataset is a
-    property of the organism, not of the individual protein, so this is the
-    only split that asks the question the task claims to ask: does this work
-    on a species you have never seen?
+    Leave out one hot organism and one cold organism together, 8 folds. The
+    label in this dataset is a property of the organism, not of the
+    individual protein, so this is the only split that asks the question the
+    task claims to ask: does this work on a species you have never seen?
+
+The first version of this script held out one organism at a time and every
+number came back as NaN, because a single organism's proteins all carry the
+same label and AUROC needs both. Pairing a thermophile with a mesophile in
+each fold fixes it, and the pairing is fixed in advance rather than chosen
+after seeing the scores.
 """
 
 from __future__ import annotations
@@ -35,7 +41,7 @@ from plmnull import audit, greedy_cluster  # noqa: E402
 from plmnull.baselines import build_baselines  # noqa: E402
 from plmnull.cli import read_fasta  # noqa: E402
 from plmnull.cluster import cluster_sizes  # noqa: E402
-from plmnull.metrics import weighted_fold_score  # noqa: E402
+from plmnull.metrics import score, weighted_fold_score  # noqa: E402
 from plmnull.splits import grouped_folds  # noqa: E402
 from plmnull.audit import out_of_fold_predictions  # noqa: E402
 
@@ -67,6 +73,58 @@ def score_under(groups, seqs, y, n_splits, label):
     return out
 
 
+def organism_pairs(organism, y):
+    """Group each thermophile with one mesophile, so a fold has both labels.
+
+    The pairing is by alphabetical order within each class, which is
+    arbitrary but fixed before any score is computed. Pairing on anything
+    that depends on the results would be choosing the answer.
+    """
+    hot = sorted({o for o, lab in zip(organism, y) if lab == 1})
+    cold = sorted({o for o, lab in zip(organism, y) if lab == 0})
+    if len(hot) != len(cold):
+        raise ValueError(
+            f"need equal numbers to pair, got {len(hot)} hot and {len(cold)} cold"
+        )
+    lookup = {}
+    for i, (h, c) in enumerate(zip(hot, cold)):
+        lookup[h] = i
+        lookup[c] = i
+    return np.array([lookup[o] for o in organism])
+
+
+def single_feature_check(seqs, y):
+    """Residue-set fractions scored directly, with no model fitted at all.
+
+    The literature on thermophilic adaptation points at a particular set of
+    residues, IVYWREL, whose combined frequency rises with growth
+    temperature (Zeldovich, Berezovsky and Shakhnovich 2007). This checks
+    how much of the composition baseline is just that, and needs no
+    training, so there is no split to argue about.
+    """
+    sets = {
+        "IVYWREL": "IVYWREL",
+        "charged (DEKR)": "DEKR",
+        "E": "E",
+        "K": "K",
+        "Q": "Q",
+        "I": "I",
+    }
+    rows = []
+    for name, residues in sets.items():
+        frac = np.array(
+            [sum(s.count(a) for a in residues) / len(s) for s in seqs]
+        )
+        rows.append(
+            {
+                "residues": name,
+                "auroc": score(y, frac, "binary", "auroc"),
+                "note": "fraction of the sequence, no model fitted",
+            }
+        )
+    return pd.DataFrame(rows).sort_values("auroc", ascending=False)
+
+
 def threshold_sweep(seqs):
     rows = []
     for k, threshold in [(3, 0.4), (3, 0.5), (4, 0.5), (5, 0.5), (5, 0.7), (5, 0.9)]:
@@ -95,18 +153,22 @@ def main() -> int:
         file=sys.stderr,
     )
 
+    singles = single_feature_check(seqs, y)
+    singles.to_csv(RESULTS / "single_features.csv", index=False)
+
     print("clustering sweep", file=sys.stderr)
     sweep = threshold_sweep(seqs)
     sweep.to_csv(RESULTS / "clustering_sweep.csv", index=False)
 
     clusters = greedy_cluster(seqs, threshold=0.5, k=5)
     org_id = pd.factorize(organism)[0]
+    pair_id = organism_pairs(organism, y)
 
     print("scoring", file=sys.stderr)
     regimes = {
         "random": score_under(np.arange(len(seqs)), seqs, y, 5, "random"),
         "homology": score_under(clusters, seqs, y, 5, "homology"),
-        "organism": score_under(org_id, seqs, y, 16, "organism"),
+        "organism": score_under(pair_id, seqs, y, 8, "organism pairs"),
     }
     table = pd.DataFrame(regimes).loc[BASELINES]
     table["drop_random_to_organism"] = table["random"] - table["organism"]
@@ -116,7 +178,7 @@ def main() -> int:
     # Per-organism breakdown for the composition baseline, so the reader can
     # see which species the model fails on rather than only the average.
     X = build_baselines(seqs, names=["composition"])["composition"]
-    folds = grouped_folds(org_id, n_splits=16, seed=SEED)
+    folds = grouped_folds(organism_pairs(organism, y), n_splits=8, seed=SEED)
     pred, fold_id = out_of_fold_predictions(X, y, folds, "binary", SEED)
     rows = []
     for name in np.unique(organism):
@@ -135,6 +197,7 @@ def main() -> int:
 
     print("\n" + table.to_string(float_format=lambda v: f"{v:.3f}"))
     print("\n" + per_org.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
+    print("\n" + singles.to_string(index=False, float_format=lambda v: f"{v:.3f}"))
 
     try:
         make_figure(table, per_org)
