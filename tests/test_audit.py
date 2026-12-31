@@ -177,3 +177,26 @@ def test_table_columns_are_stable():
         "leakage",
     ]
     assert isinstance(result.table, pd.DataFrame)
+
+
+def test_a_group_level_label_cannot_be_scored_one_group_per_fold():
+    # This is the trap the benchmark fell into. The label belongs to the
+    # group, so holding out one group at a time gives every test fold a
+    # single class and AUROC has nothing to rank. The right answer is NaN
+    # and an explanation, not a number.
+    seqs, fams = family_dataset(n_families=8, per_family=10, seed=30)
+    y = (fams >= 4).astype(int)  # label is a property of the family
+    result = audit(seqs, y, clusters=fams, n_splits=8, n_boot=0)
+    assert np.isnan(result.table.loc["composition", "grouped"])
+    assert all(v == 0 for v in result.n_scored_folds.values())
+    assert "single class" in result.summary()
+
+
+def test_pairing_groups_into_folds_makes_it_scorable_again():
+    # Same data, but each fold holds two families, one of each label.
+    seqs, fams = family_dataset(n_families=8, per_family=10, seed=30)
+    y = (fams >= 4).astype(int)
+    paired = np.where(fams < 4, fams, fams - 4)  # 0..3, each with both labels
+    result = audit(seqs, y, clusters=paired, n_splits=4, n_boot=0)
+    assert not np.isnan(result.table.loc["composition", "grouped"])
+    assert all(v > 0 for v in result.n_scored_folds.values())

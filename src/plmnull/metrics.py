@@ -31,6 +31,7 @@ __all__ = [
     "TASKS",
     "infer_task",
     "score",
+    "fold_scores",
     "weighted_fold_score",
     "paired_bootstrap",
 ]
@@ -114,6 +115,35 @@ def score(
     return available[name](np.asarray(y, dtype=float), np.asarray(pred, dtype=float))
 
 
+def fold_scores(
+    y: Sequence[float],
+    pred: Sequence[float],
+    fold_id: Sequence[int],
+    task: str,
+    metric: str | None = None,
+) -> Dict[int, Tuple[float, int]]:
+    """Score every fold on its own. Returns fold id to (score, test size).
+
+    A fold that cannot be scored gets NaN rather than being dropped here, so
+    that the caller can tell the difference between "no folds" and "no fold
+    could be scored". The usual reason for the second is a test fold holding
+    only one class, where AUROC is undefined.
+    """
+    y = np.asarray(y, dtype=float)
+    pred = np.asarray(pred, dtype=float)
+    fold_id = np.asarray(fold_id)
+
+    out: Dict[int, Tuple[float, int]] = {}
+    for f in np.unique(fold_id):
+        mask = (fold_id == f) & ~np.isnan(pred)
+        n = int(mask.sum())
+        if n < 2:
+            out[int(f)] = (float("nan"), n)
+            continue
+        out[int(f)] = (score(y[mask], pred[mask], task, metric), n)
+    return out
+
+
 def weighted_fold_score(
     y: Sequence[float],
     pred: Sequence[float],
@@ -123,31 +153,24 @@ def weighted_fold_score(
 ) -> float:
     """Score each fold separately, then average weighted by test fold size.
 
-    A fold that cannot be scored is dropped: for classification that means a
-    test fold holding only one class, where AUROC is undefined, and for
-    regression a fold where the predictions are all identical. If no fold can
-    be scored the result is NaN rather than an arbitrary number.
+    A fold that cannot be scored is dropped. If no fold can be scored the
+    result is NaN rather than an arbitrary number. That happens, for example,
+    when you hold out one organism at a time and the label is a property of
+    the organism: every test fold then holds a single class. The answer is to
+    hold out several groups at once so that both classes are present, not to
+    paper over the NaN.
 
     Rows with a NaN prediction are ignored, which is how sequences that never
     got an out-of-fold prediction are excluded.
     """
-    y = np.asarray(y, dtype=float)
-    pred = np.asarray(pred, dtype=float)
-    fold_id = np.asarray(fold_id)
-
-    total_weight = 0.0
+    scores = fold_scores(y, pred, fold_id, task, metric)
     total = 0.0
-    for f in np.unique(fold_id):
-        mask = (fold_id == f) & ~np.isnan(pred)
-        if mask.sum() < 2:
+    total_weight = 0.0
+    for value, n in scores.values():
+        if np.isnan(value):
             continue
-        s = score(y[mask], pred[mask], task, metric)
-        if np.isnan(s):
-            continue
-        weight = float(mask.sum())
-        total += weight * s
-        total_weight += weight
-
+        total += n * value
+        total_weight += n
     if total_weight == 0.0:
         return float("nan")
     return total / total_weight

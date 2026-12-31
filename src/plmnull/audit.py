@@ -23,7 +23,7 @@ from sklearn.preprocessing import StandardScaler
 
 from .baselines import build_baselines
 from .cluster import greedy_cluster
-from .metrics import infer_task, paired_bootstrap, weighted_fold_score
+from .metrics import fold_scores, infer_task, paired_bootstrap, weighted_fold_score
 from .splits import Fold, fold_report, grouped_folds, random_folds
 
 __all__ = ["AuditResult", "audit", "out_of_fold_predictions"]
@@ -117,6 +117,7 @@ class AuditResult:
     metric: str
     folds: Dict[str, object] = field(default_factory=dict)
     n_unscored: Dict[str, int] = field(default_factory=dict)
+    n_scored_folds: Dict[str, int] = field(default_factory=dict)
 
     def summary(self) -> str:
         """A short printable verdict, for a terminal or a notebook."""
@@ -143,6 +144,16 @@ class AuditResult:
                 ]
         if self.folds.get("shared_clusters"):
             lines += ["", "WARNING: the grouped split shares clusters, which is a bug."]
+        if self.n_scored_folds and max(self.n_scored_folds.values()) == 0:
+            lines += [
+                "",
+                "No fold could be scored. Every test fold holds a single "
+                "class, so there is nothing for AUROC to rank. This happens "
+                "when the grouping and the label are the same thing, for "
+                "instance one organism per fold with a label that belongs to "
+                "the organism. Put several groups in each fold instead, so "
+                "that both classes appear in the test side.",
+            ]
         return "\n".join(lines)
 
 
@@ -241,6 +252,7 @@ def audit(
     rows = []
     grouped_pred: Dict[str, np.ndarray] = {}
     unscored: Dict[str, int] = {}
+    scored_folds: Dict[str, int] = {}
     g_fold_id = np.full(len(y), -1, dtype=int)
 
     for name, X in feature_sets.items():
@@ -248,6 +260,10 @@ def audit(
         pr, r_fold_id = out_of_fold_predictions(X, y, r_folds, task, seed)
         grouped_pred[name] = pg
         unscored[name] = int(np.isnan(pg).sum())
+        per_fold = fold_scores(y, pg, g_fold_id, task, metric_name)
+        scored_folds[name] = sum(
+            1 for value, _ in per_fold.values() if not np.isnan(value)
+        )
         sg = weighted_fold_score(y, pg, g_fold_id, task, metric_name)
         sr = weighted_fold_score(y, pr, r_fold_id, task, metric_name)
         rows.append(
@@ -297,4 +313,5 @@ def audit(
         metric=metric_name,
         folds=fold_report(g_folds, labels),
         n_unscored=unscored,
+        n_scored_folds=scored_folds,
     )
