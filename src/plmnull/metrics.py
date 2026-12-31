@@ -1,9 +1,22 @@
 """Scoring, and the paired bootstrap used for the difference between models.
 
-Scores are computed on pooled out-of-fold predictions rather than averaged
-across folds. Averaging per-fold AUROC is the more common habit, but with
-grouped folds the folds can be very different sizes, and a mean over folds
-then weights a fold of 8 sequences the same as a fold of 400.
+Every score here is computed inside one fold and then combined across folds
+as a mean weighted by the size of the test fold. Two other arrangements were
+tried first and both are wrong for this package:
+
+* A plain unweighted mean over folds. Grouped folds are often very uneven,
+  because one large protein family cannot be divided, and an unweighted mean
+  then gives a fold of eight the same say as a fold of four hundred.
+
+* Pooling every out-of-fold prediction and scoring once. This is the common
+  habit and it quietly manufactures signal. Each fold's model is calibrated
+  to its own training set, so the predictions carry an offset that says which
+  fold a sequence was in, and fold membership is correlated with the label by
+  chance. The intercept-only baseline is the clearest case: it knows nothing,
+  yet pooled scoring gave it AUROC 0.29 on one of the test datasets here,
+  purely from differences in base rate between folds.
+
+Weighting by fold size gets what pooling was wanted for, without that.
 """
 
 from __future__ import annotations
@@ -14,7 +27,13 @@ import numpy as np
 from scipy import stats
 from sklearn import metrics as skm
 
-__all__ = ["TASKS", "infer_task", "score", "paired_bootstrap"]
+__all__ = [
+    "TASKS",
+    "infer_task",
+    "score",
+    "weighted_fold_score",
+    "paired_bootstrap",
+]
 
 
 def _auroc(y, p):
@@ -29,14 +48,22 @@ def _average_precision(y, p):
     return float(skm.average_precision_score(y, p))
 
 
+def _is_constant(a):
+    # Counting distinct values rather than testing the standard deviation
+    # against zero. An intercept-only model produces values that differ in
+    # the last bit or two, so the standard deviation comes out around 1e-17
+    # instead of 0 and a test for equality lets it through.
+    return np.unique(np.asarray(a)).size < 2
+
+
 def _spearman(y, p):
-    if np.std(p) == 0 or np.std(y) == 0:
+    if _is_constant(p) or _is_constant(y):
         return float("nan")
     return float(stats.spearmanr(y, p).statistic)
 
 
 def _pearson(y, p):
-    if np.std(p) == 0 or np.std(y) == 0:
+    if _is_constant(p) or _is_constant(y):
         return float("nan")
     return float(stats.pearsonr(y, p).statistic)
 
@@ -87,6 +114,45 @@ def score(
     return available[name](np.asarray(y, dtype=float), np.asarray(pred, dtype=float))
 
 
+def weighted_fold_score(
+    y: Sequence[float],
+    pred: Sequence[float],
+    fold_id: Sequence[int],
+    task: str,
+    metric: str | None = None,
+) -> float:
+    """Score each fold separately, then average weighted by test fold size.
+
+    A fold that cannot be scored is dropped: for classification that means a
+    test fold holding only one class, where AUROC is undefined, and for
+    regression a fold where the predictions are all identical. If no fold can
+    be scored the result is NaN rather than an arbitrary number.
+
+    Rows with a NaN prediction are ignored, which is how sequences that never
+    got an out-of-fold prediction are excluded.
+    """
+    y = np.asarray(y, dtype=float)
+    pred = np.asarray(pred, dtype=float)
+    fold_id = np.asarray(fold_id)
+
+    total_weight = 0.0
+    total = 0.0
+    for f in np.unique(fold_id):
+        mask = (fold_id == f) & ~np.isnan(pred)
+        if mask.sum() < 2:
+            continue
+        s = score(y[mask], pred[mask], task, metric)
+        if np.isnan(s):
+            continue
+        weight = float(mask.sum())
+        total += weight * s
+        total_weight += weight
+
+    if total_weight == 0.0:
+        return float("nan")
+    return total / total_weight
+
+
 def paired_bootstrap(
     y: Sequence[float],
     pred_a: Sequence[float],
@@ -94,6 +160,7 @@ def paired_bootstrap(
     groups: Sequence[int],
     task: str,
     metric: str | None = None,
+    fold_id: Sequence[int] | None = None,
     n_boot: int = 2000,
     alpha: float = 0.05,
     seed: int = 0,
@@ -107,13 +174,26 @@ def paired_bootstrap(
     Clusters are the resampling unit, not sequences. Resampling sequences
     would treat 30 near-identical homologs as 30 independent observations and
     give an interval several times too narrow.
+
+    `fold_id` is optional only so that the function can be used on a single
+    set of predictions. When it is given, each resample is scored the same
+    way the headline table is, fold by fold.
     """
     y = np.asarray(y, dtype=float)
     pred_a = np.asarray(pred_a, dtype=float)
     pred_b = np.asarray(pred_b, dtype=float)
     groups = np.asarray(groups)
+    folds = (
+        np.zeros(len(y), dtype=int) if fold_id is None else np.asarray(fold_id)
+    )
 
-    observed = score(y, pred_a, task, metric) - score(y, pred_b, task, metric)
+    def gap(idx):
+        return weighted_fold_score(
+            y[idx], pred_a[idx], folds[idx], task, metric
+        ) - weighted_fold_score(y[idx], pred_b[idx], folds[idx], task, metric)
+
+    all_rows = np.arange(len(y))
+    observed = gap(all_rows)
 
     uniq = np.unique(groups)
     members = {int(g): np.flatnonzero(groups == g) for g in uniq}
@@ -123,12 +203,7 @@ def paired_bootstrap(
     for _ in range(n_boot):
         drawn = rng.choice(uniq, size=len(uniq), replace=True)
         idx = np.concatenate([members[int(g)] for g in drawn])
-        try:
-            d = score(y[idx], pred_a[idx], task, metric) - score(
-                y[idx], pred_b[idx], task, metric
-            )
-        except ValueError:
-            continue
+        d = gap(idx)
         if not np.isnan(d):
             deltas.append(d)
 
