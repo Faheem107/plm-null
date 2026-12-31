@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+title: "plm-null: null models and homology-aware splits for protein property prediction"
+message: "If you use this, please cite it."
+type: software
+authors:
+  - family-names: Ahmed
+    given-names: Faheem
+repository-code: "https://github.com/Faheem107/plm-null"
+license: MIT
+version: 0.3.0
+date-released: 2026-12-31
+keywords:
+  - proteins
+  - protein language models
+  - benchmarking
+  - data leakage
+references:
+  - type: database
+    title: "UniProt Knowledgebase (Swiss-Prot)"
+    authors:
+      - name: "The UniProt Consortium"
+    url: "https://www.uniprot.org"
+    notes: "Source of the benchmark sequences. Distributed under CC BY 4.0."
